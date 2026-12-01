@@ -1,8 +1,6 @@
 # Ansible Workstation Setup
 
-## Completed By
 
-Emmnuel Yeboah
 
 ## Project Objective
 
