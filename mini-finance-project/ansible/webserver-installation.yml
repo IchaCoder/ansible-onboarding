@@ -1,0 +1,64 @@
+---
+- name: Install and Start Nginx Web Server
+  hosts: web
+  become: true
+  tasks:
+    - name: Install Nginx
+      ansible.builtin.apt:
+        name: nginx
+        state: present
+        update_cache: true
+    - name: Start and Enable Nginx
+      ansible.builtin.service:
+        name: nginx
+        state: started
+        enabled: true
+
+- name: Deploy Mini Finance Website
+  hosts: web
+  become: true
+  tasks:
+    - name: Clone the Mini Finance project from GitHub
+      ansible.builtin.git:
+        repo: "https://github.com/pravinmishraaws/mini_finance.git"
+        dest: "/tmp/mini_finance"
+        version: "296334fc27de87bdfcafdad041e41573d8815700"
+    - name: Copy website content to web server root
+      ansible.builtin.copy:
+        src: "/tmp/mini_finance/"
+        dest: "/var/www/html/"
+        owner: www-data
+        group: www-data
+        mode: "0755"
+        remote_src: true
+
+- name: Configure Nginx to Serve the Site
+  hosts: web
+  become: true
+  tasks:
+    - name: Overwrite default Nginx site configuration
+      ansible.builtin.copy:
+        dest: /etc/nginx/sites-available/default
+        content: |
+          server {
+            listen 80;
+            server_name _;
+            root /var/www/html;
+            index index.html;
+            location / {
+              try_files $uri /index.html;
+            }
+            error_page 404 /index.html;
+          }
+        owner: root
+        group: root
+        mode: "0644"
+
+- name: Restart Nginx After Configuration
+  hosts: web
+  become: true
+  tasks:
+    - name: Restart Nginx to apply changes
+      ansible.builtin.service:
+        name: nginx
+        state: restarted
