@@ -1,0 +1,11 @@
+---
+- name: Install baseline packages
+  ansible.builtin.apt:
+    update_cache: true
+    name:
+      - git
+      - curl
+      - unzip
+      - software-properties-common
+      - mysql-client
+    state: present

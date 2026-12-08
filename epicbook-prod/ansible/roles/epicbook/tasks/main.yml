@@ -1,0 +1,198 @@
+---
+- name: Require the database password from the controller environment
+  ansible.builtin.assert:
+    that:
+      - db_password | length > 0
+    fail_msg: Set EPICBOOK_DB_PASSWORD in the Ansible controller environment.
+
+- name: Install Node.js and npm
+  ansible.builtin.apt:
+    name:
+      - nodejs
+      - npm
+    state: present
+    update_cache: true
+
+- name: Create EpicBook application and state directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ app_dest }}"
+      mode: "0755"
+    - path: "{{ app_state_path }}"
+      mode: "0750"
+
+- name: Create EpicBook configuration directory
+  ansible.builtin.file:
+    path: "{{ app_config_path }}"
+    state: directory
+    owner: root
+    group: "{{ app_user }}"
+    mode: "0750"
+
+- name: Clone the EpicBook application
+  ansible.builtin.git:
+    repo: "{{ app_repo }}"
+    dest: "{{ app_dest }}"
+    version: 763becebb8d3f5663a76bb30facddc25be63cfd5
+    force: true
+  become: true
+  become_user: "{{ app_user }}"
+  notify: Start or restart EpicBook with PM2
+
+- name: Stage EpicBook SQL files outside the cloned repository
+  ansible.builtin.copy:
+    src: "{{ app_dest }}/db/{{ item }}"
+    dest: "{{ app_state_path }}/{{ item }}"
+    remote_src: true
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: "0640"
+  loop:
+    - BuyTheBook_Schema.sql
+    - author_seed.sql
+    - books_seed.sql
+
+- name: Match staged SQL files to the Terraform database name
+  ansible.builtin.replace:
+    path: "{{ app_state_path }}/{{ item }}"
+    regexp: bookstore
+    replace: "{{ db_name }}"
+  loop:
+    - BuyTheBook_Schema.sql
+    - author_seed.sql
+    - books_seed.sql
+
+- name: Install EpicBook application dependencies with npm
+  community.general.npm:
+    path: "{{ app_dest }}"
+    state: present
+  become: true
+  become_user: "{{ app_user }}"
+  notify: Start or restart EpicBook with PM2
+
+- name: Install PM2 globally if needed
+  community.general.npm:
+    name: pm2
+    global: true
+    state: present
+  notify: Start or restart EpicBook with PM2
+
+- name: Configure the MySQL client for database imports
+  ansible.builtin.template:
+    src: mysql-client.cnf.j2
+    dest: "{{ app_config_path }}/mysql-client.cnf"
+    owner: root
+    group: "{{ app_user }}"
+    mode: "0640"
+  no_log: true
+  diff: false
+
+- name: Configure EpicBook's production database connection
+  ansible.builtin.template:
+    src: ecosystem.config.js.j2
+    dest: "{{ app_config_path }}/ecosystem.config.js"
+    owner: root
+    group: "{{ app_user }}"
+    mode: "0640"
+  notify: Start or restart EpicBook with PM2
+  no_log: true
+  diff: false
+
+- name: Check whether the EpicBook database exists
+  ansible.builtin.command:
+    argv:
+      - mysql
+      - "--defaults-extra-file={{ app_config_path }}/mysql-client.cnf"
+      - --batch
+      - --skip-column-names
+      - --execute
+      - >-
+        SELECT SCHEMA_NAME
+        FROM INFORMATION_SCHEMA.SCHEMATA
+        WHERE SCHEMA_NAME='{{ db_name }}'
+  register: epicbook_database_check
+  changed_when: false
+  become: true
+  become_user: "{{ app_user }}"
+  no_log: true
+
+- name: Create the EpicBook database when absent
+  ansible.builtin.command:
+    argv:
+      - mysql
+      - "--defaults-extra-file={{ app_config_path }}/mysql-client.cnf"
+      - --execute
+      - "CREATE DATABASE `{{ db_name }}`"
+  when: epicbook_database_check.stdout | trim == ""
+  changed_when: true
+  become: true
+  become_user: "{{ app_user }}"
+  no_log: true
+
+- name: Import the EpicBook database schema
+  ansible.builtin.command:
+    argv:
+      - mysql
+      - "--defaults-extra-file={{ app_config_path }}/mysql-client.cnf"
+      - "--execute=source {{ app_state_path }}/BuyTheBook_Schema.sql"
+    creates: "{{ app_state_path }}/schema-imported"
+  become: true
+  become_user: "{{ app_user }}"
+  no_log: true
+
+- name: Record the imported EpicBook database schema
+  ansible.builtin.file:
+    path: "{{ app_state_path }}/schema-imported"
+    state: touch
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: "0600"
+    access_time: preserve
+    modification_time: preserve
+
+- name: Import EpicBook author seed data
+  ansible.builtin.command:
+    argv:
+      - mysql
+      - "--defaults-extra-file={{ app_config_path }}/mysql-client.cnf"
+      - "--execute=source {{ app_state_path }}/author_seed.sql"
+    creates: "{{ app_state_path }}/authors-seeded"
+  become: true
+  become_user: "{{ app_user }}"
+  no_log: true
+
+- name: Record imported EpicBook author data
+  ansible.builtin.file:
+    path: "{{ app_state_path }}/authors-seeded"
+    state: touch
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: "0600"
+    access_time: preserve
+    modification_time: preserve
+
+- name: Import EpicBook book seed data
+  ansible.builtin.command:
+    argv:
+      - mysql
+      - "--defaults-extra-file={{ app_config_path }}/mysql-client.cnf"
+      - "--execute=source {{ app_state_path }}/books_seed.sql"
+    creates: "{{ app_state_path }}/books-seeded"
+  become: true
+  become_user: "{{ app_user }}"
+  no_log: true
+
+- name: Record imported EpicBook book data
+  ansible.builtin.file:
+    path: "{{ app_state_path }}/books-seeded"
+    state: touch
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: "0600"
+    access_time: preserve
+    modification_time: preserve

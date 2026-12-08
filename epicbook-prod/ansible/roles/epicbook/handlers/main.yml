@@ -1,0 +1,17 @@
+---
+- name: Start or restart EpicBook with PM2
+  ansible.builtin.command:
+    argv:
+      - pm2
+      - startOrRestart
+      - "{{ app_config_path }}/ecosystem.config.js"
+      - --env
+      - production
+  args:
+    chdir: "{{ app_dest }}"
+  become: true
+  become_user: "{{ app_user }}"
+  environment:
+    HOME: "/home/{{ app_user }}"
+  changed_when: true
+  no_log: true
